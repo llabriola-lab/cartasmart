@@ -17,7 +17,7 @@
   const UI = { tab: 'home', y: now.getFullYear(), m: now.getMonth() + 1, hy: now.getFullYear(), oF: 'tutti', cQ: '', cSt: 'Cliente', cPl: '', gView: 'magazzino', sQ: '', lQ: '', persisted: null };
 
   function defaultState() {
-    return { app: 'cartasmart', settings: { commission: 10, lastBackup: null }, clients: [], orders: [], purchases: [], stock: [], stockHistory: {}, pricelists: [] };
+    return { app: 'cartasmart', settings: { commission: 10, lastBackup: null, autoBackup: true, autoAt: null, autoErr: '' }, clients: [], orders: [], purchases: [], stock: [], stockHistory: {}, pricelists: [] };
   }
   function normalize(o) {
     const d = defaultState();
@@ -35,9 +35,40 @@
     try { const raw = localStorage.getItem(KEY); S = raw ? normalize(JSON.parse(raw)) : defaultState(); }
     catch (e) { S = defaultState(); }
   }
-  function save() {
+  function persist() {
     try { localStorage.setItem(KEY, JSON.stringify(S)); }
     catch (e) { toast('Errore nel salvataggio: ' + e.message); }
+  }
+  function save() { persist(); scheduleAuto(); }
+
+  // ---------- salvataggio automatico in Documenti/CartaSmart ----------
+  const AUTO_DIR = APP, AUTO_KEEP = 30, AUTO_RE = /^CartaSmart-backup-\d{4}-\d{2}-\d{2}.*\.json$/;
+  const autoOn = () => NATIVE && !!Fs?.Filesystem && S.settings.autoBackup !== false;
+  let autoTimer = null, autoBusy = false;
+  function scheduleAuto() { if (!autoOn()) return; clearTimeout(autoTimer); autoTimer = setTimeout(autoBackup, 4000); }
+  async function autoBackup(force) {
+    clearTimeout(autoTimer); autoTimer = null;
+    if (!autoOn() || autoBusy || (!S.orders.length && !S.clients.length)) return false;
+    autoBusy = true;
+    const { Filesystem, Directory, Encoding } = Fs;
+    const name = `${APP}-backup-${todayStr()}.json`;
+    const write = path => Filesystem.writeFile({ path, data: JSON.stringify({ app: 'cartasmart', kind: 'backup-automatico', exportedAt: new Date().toISOString(), ...S }), directory: Directory.Documents, encoding: Encoding.UTF8, recursive: true });
+    let ok = false;
+    try {
+      // un file al giorno; se quello di oggi è di un'installazione precedente, ne crea uno con un nome nuovo
+      try { await write(`${AUTO_DIR}/${name}`); } catch (e) { await write(`${AUTO_DIR}/${name.replace('.json', '-' + Date.now().toString(36) + '.json')}`); }
+      S.settings.autoAt = Date.now(); S.settings.autoErr = ''; ok = true;
+      try {
+        const r = await Filesystem.readdir({ path: AUTO_DIR, directory: Directory.Documents });
+        const files = (r.files || []).map(f => typeof f === 'string' ? f : f.name).filter(n => AUTO_RE.test(n)).sort();
+        const days = [...new Set(files.map(n => n.slice(18, 28)))].sort();
+        const old = new Set(days.slice(0, Math.max(0, days.length - AUTO_KEEP)));
+        for (const n of files) if (old.has(n.slice(18, 28))) await Filesystem.deleteFile({ path: `${AUTO_DIR}/${n}`, directory: Directory.Documents }).catch(() => {});
+      } catch (e) { /* la pulizia dei vecchi file non è indispensabile */ }
+    } catch (e) { S.settings.autoErr = String(e?.message || e); }
+    finally { autoBusy = false; persist(); }
+    if (force) toast(ok ? 'Copia salvata in Documents › CartaSmart' : 'Salvataggio non riuscito: ' + S.settings.autoErr);
+    return ok;
   }
 
   // ---------- utilities ----------
@@ -152,7 +183,9 @@
         <div class="btn-row"><button class="btn primary" data-action="import">Importa dati iniziali</button></div></div>`;
     } else {
       const lb = S.settings.lastBackup; const days = lb ? Math.floor((Date.now() - lb) / 864e5) : null;
-      if (days === null || days >= 14) html += `<div class="banner warn"><b>${days === null ? 'Nessun backup ancora' : `Ultimo backup ${days} giorni fa`}</b>I dati vivono solo su questo telefono: salva un backup su Drive ogni tanto.
+      const autoOk = autoOn() && !S.settings.autoErr && S.settings.autoAt && Date.now() - S.settings.autoAt < 7 * 864e5;
+      if (autoOn() && S.settings.autoErr) html += `<div class="banner warn"><b>Salvataggio automatico non riuscito</b>${esc(S.settings.autoErr)}<div class="btn-row"><button class="btn" data-action="settings">Apri le impostazioni</button></div></div>`;
+      else if (days === null ? !autoOk : days >= (autoOk ? 30 : 14)) html += `<div class="banner warn"><b>${days === null ? 'Nessun backup su Drive ancora' : `Ultimo backup su Drive ${days} giorni fa`}</b>${autoOk ? 'Le copie automatiche restano sul telefono: ogni tanto salvane una anche su Drive.' : 'I dati vivono solo su questo telefono: salva un backup su Drive ogni tanto.'}
         <div class="btn-row"><button class="btn" data-action="backup">Fai il backup ora</button></div></div>`;
     }
     html += `<div class="card" data-action="tab" data-tab="ordini">
@@ -576,8 +609,14 @@
         <div class="small muted" style="margin-bottom:8px">Ogni ordine con fattura tiene la sua percentuale, che puoi cambiare quando lo inserisci. Il nuovo ordine propone quella dell'ultimo ordine dello stesso cliente; per i clienti nuovi usa questa.</div>
         <label class="fld"><span>Percentuale predefinita (%)</span><input class="inp" id="set-comm" inputmode="decimal" value="${numQ(S.settings.commission)}"></label>
         <button class="btn primary" data-action="set-save">Salva</button></div>
+      <div class="card"><h2>Salvataggio automatico</h2>
+        ${NATIVE ? `<label class="check"><input type="checkbox" id="set-auto" ${S.settings.autoBackup !== false ? 'checked' : ''}> Salva da solo una copia dei dati a ogni modifica</label>
+        <div class="small muted" style="margin-top:6px">Cartella <b>Documents › CartaSmart</b> nella memoria interna del telefono, un file al giorno, ultimi ${AUTO_KEEP} giorni. Le copie restano anche se disinstalli l'app. Per ripristinare tocca <b>Importa</b> e scegli il file da quella cartella.</div>
+        <div class="small" style="margin-top:6px">${S.settings.autoErr ? `<span style="color:var(--danger)">Ultimo tentativo non riuscito: ${esc(S.settings.autoErr)}</span>` : S.settings.autoAt ? `Ultima copia: ${fmtDate(ymd(new Date(S.settings.autoAt)))} alle ${new Date(S.settings.autoAt).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}` : 'Nessuna copia ancora'}</div>
+        <div class="btn-row"><button class="btn" data-action="auto-now">Salva una copia adesso</button></div>`
+        : '<div class="small muted">Disponibile nell\'app installata sul telefono.</div>'}</div>
       <div class="card"><h2>Dati e backup</h2>
-        <div class="small muted">${S.clients.length} clienti · ${S.orders.length} ordini · ${S.purchases.length} fatture d'acquisto · ${S.stock.length} articoli · ${S.pricelists.length} listini · memoria persistente: ${persisted}${S.settings.lastBackup ? ` · ultimo backup ${fmtDate(ymd(new Date(S.settings.lastBackup)))}` : ''}</div>
+        <div class="small muted">${S.clients.length} clienti · ${S.orders.length} ordini · ${S.purchases.length} fatture d'acquisto · ${S.stock.length} articoli · ${S.pricelists.length} listini ${NATIVE ? '' : ` · memoria persistente: ${persisted}`}${S.settings.lastBackup ? ` · ultimo backup ${fmtDate(ymd(new Date(S.settings.lastBackup)))}` : ''}</div>
         <div class="btn-row"><button class="btn primary" data-action="backup">Backup (.json)</button><button class="btn" data-action="import">Importa</button></div>
         <label class="fld" style="margin-top:12px"><span>Esporta in Excel l'anno</span><select class="inp" id="set-xyear">${years().map(y => `<option ${y === UI.hy ? 'selected' : ''}>${y}</option>`).join('')}</select></label>
         <button class="btn" data-action="excel">Esporta Excel (.xlsx)</button>
@@ -709,6 +748,7 @@
       case 'f-back': sheetBack(); break;
       case 'set-save': { const v = parseAmount($('#set-comm').value); if (!(v >= 0 && v <= 100)) { toast('Percentuale non valida'); break; } S.settings.commission = v; save(); render(); toast('Salvato'); break; }
       case 'backup': exportBackup(); break;
+      case 'auto-now': autoBackup(true).then(() => { if (sheetCtx?.kind === 'settings') openSettings(); }); break;
       case 'import': fileInput.click(); break;
       case 'imp-replace': if (confirm('Sostituire tutti i dati del telefono con quelli del file?')) doImport(sheetCtx.data, 'replace'); break;
       case 'imp-merge': doImport(sheetCtx.data, 'merge'); break;
@@ -723,7 +763,10 @@
     if (id === 'l-q') { UI.lQ = ev.target.value; renderListItems(); }
     if (id === 'o-rate' || id === 'o-amount') { if (id === 'o-rate') sheetCtx.rateTouched = true; updComm(); }
   });
-  document.addEventListener('change', ev => { if (ev.target.id === 'c-pl') { UI.cPl = ev.target.value; renderClientList(); } });
+  document.addEventListener('change', ev => {
+    if (ev.target.id === 'c-pl') { UI.cPl = ev.target.value; renderClientList(); }
+    if (ev.target.id === 'set-auto') { S.settings.autoBackup = ev.target.checked; persist(); if (ev.target.checked) autoBackup(true).then(() => sheetCtx?.kind === 'settings' && openSettings()); else toast('Salvataggio automatico disattivato'); }
+  });
   document.addEventListener('keydown', ev => {
     if (ev.key === 'Escape' && !sheet.hidden) sheetBack();
     if (ev.key === 'Enter' && sheetCtx?.kind === 'order' && ev.target.id === 'o-amount') { ev.preventDefault(); $('#o-client').focus(); }
@@ -733,7 +776,9 @@
   load();
   render();
   if (navigator.storage?.persist) navigator.storage.persist().then(p => { UI.persisted = p; }).catch(() => {});
+  if (autoOn() && (!S.settings.autoAt || ymd(new Date(S.settings.autoAt)) !== todayStr())) setTimeout(() => autoBackup(), 2500);
   if (NATIVE && AppP) {
+    AppP.addListener('pause', () => { if (autoTimer) autoBackup(); });
     AppP.addListener('backButton', () => {
       if (!sheet.hidden) { sheetBack(); return; }
       if (!$('#toast').hidden) $('#toast').hidden = true;
