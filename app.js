@@ -4,7 +4,7 @@
   const KEY = 'cartasmart.v1';
   const CAP = window.capacitorExports?.Capacitor;
   const NATIVE = !!CAP?.isNativePlatform?.();
-  const Fs = window.capacitorFilesystem, Shr = window.capacitorShare?.Share, AppP = window.capacitorApp?.App;
+  const Fs = window.capacitorFilesystemPluginCapacitor || window.capacitorFilesystem, Shr = window.capacitorShare?.Share, AppP = window.capacitorApp?.App;
   const VERSION = '1.0.0';
   const MESI = ['Gennaio', 'Febbraio', 'Marzo', 'Aprile', 'Maggio', 'Giugno', 'Luglio', 'Agosto', 'Settembre', 'Ottobre', 'Novembre', 'Dicembre'];
   const MESI_B = ['Gen', 'Feb', 'Mar', 'Apr', 'Mag', 'Giu', 'Lug', 'Ago', 'Set', 'Ott', 'Nov', 'Dic'];
@@ -647,6 +647,7 @@
       try { const data = await blobToBase64(blob); const w = await Fs.Filesystem.writeFile({ path: name, data, directory: Fs.Directory.Cache }); await Shr.share({ title, files: [w.uri], dialogTitle: title }); return true; }
       catch (e) { if (/cancel/i.test(e?.message || '')) return false; toast('Condivisione non riuscita: ' + (e?.message || e)); return false; }
     }
+    if (NATIVE) { toast('Condivisione non disponibile in questa versione dell\'app'); return false; }
     const file = new File([blob], name, { type: blob.type });
     if (navigator.canShare && navigator.canShare({ files: [file] })) { try { await navigator.share({ files: [file], title }); return true; } catch (e) { if (e.name === 'AbortError') return false; } }
     download(blob, name); return true;
