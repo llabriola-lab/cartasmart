@@ -46,18 +46,24 @@
   const autoOn = () => NATIVE && !!Fs?.Filesystem && S.settings.autoBackup !== false;
   let autoTimer = null, autoBusy = false;
   function scheduleAuto() { if (!autoOn()) return; clearTimeout(autoTimer); autoTimer = setTimeout(autoBackup, 4000); }
+  const withTimeout = (p, ms) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('il telefono non ha risposto in tempo')), ms))]);
   async function autoBackup(force) {
     clearTimeout(autoTimer); autoTimer = null;
-    if (!autoOn() || autoBusy || (!S.orders.length && !S.clients.length)) return false;
+    const why = !NATIVE ? 'funziona solo nell\'app installata' : !Fs?.Filesystem ? 'manca il modulo file dell\'app' : S.settings.autoBackup === false ? 'il salvataggio automatico è spento'
+      : autoBusy ? 'sto già salvando, riprova tra qualche secondo' : (!S.orders.length && !S.clients.length) ? 'non ci sono ancora dati da salvare: importa prima i dati iniziali' : '';
+    if (why) { if (force) toast('Copia non salvata: ' + why, null, null, 6000); return false; }
     autoBusy = true;
+    if (force) toast('Salvataggio in corso…');
     const { Filesystem, Directory, Encoding } = Fs;
     const name = `${APP}-backup-${todayStr()}.json`;
-    const write = path => Filesystem.writeFile({ path, data: JSON.stringify({ app: 'cartasmart', kind: 'backup-automatico', exportedAt: new Date().toISOString(), ...S }), directory: Directory.Documents, encoding: Encoding.UTF8, recursive: true });
+    const data = JSON.stringify({ app: 'cartasmart', kind: 'backup-automatico', exportedAt: new Date().toISOString(), ...S });
+    const write = path => withTimeout(Filesystem.writeFile({ path, data, directory: Directory.Documents, encoding: Encoding.UTF8, recursive: true }), 20000).then(() => path);
     let ok = false;
     try {
       // un file al giorno; se quello di oggi è di un'installazione precedente, ne crea uno con un nome nuovo
-      try { await write(`${AUTO_DIR}/${name}`); } catch (e) { await write(`${AUTO_DIR}/${name.replace('.json', '-' + Date.now().toString(36) + '.json')}`); }
-      S.settings.autoAt = Date.now(); S.settings.autoErr = ''; ok = true;
+      let path;
+      try { path = await write(`${AUTO_DIR}/${name}`); } catch (e) { path = await write(`${AUTO_DIR}/${name.replace('.json', '-' + Date.now().toString(36) + '.json')}`); }
+      S.settings.autoAt = Date.now(); S.settings.autoErr = ''; S.settings.autoFile = path; ok = true;
       try {
         const r = await Filesystem.readdir({ path: AUTO_DIR, directory: Directory.Documents });
         const files = (r.files || []).map(f => typeof f === 'string' ? f : f.name).filter(n => AUTO_RE.test(n)).sort();
@@ -67,7 +73,7 @@
       } catch (e) { /* la pulizia dei vecchi file non è indispensabile */ }
     } catch (e) { S.settings.autoErr = String(e?.message || e); }
     finally { autoBusy = false; persist(); }
-    if (force) toast(ok ? 'Copia salvata in Documents › CartaSmart' : 'Salvataggio non riuscito: ' + S.settings.autoErr);
+    if (force) toast(ok ? `Copia salvata: Documents/${S.settings.autoFile} (${Math.round(data.length / 1024)} KB)` : 'Salvataggio non riuscito: ' + S.settings.autoErr, null, null, 7000);
     return ok;
   }
 
@@ -613,6 +619,8 @@
         ${NATIVE ? `<label class="check"><input type="checkbox" id="set-auto" ${S.settings.autoBackup !== false ? 'checked' : ''}> Salva da solo una copia dei dati a ogni modifica</label>
         <div class="small muted" style="margin-top:6px">Cartella <b>Documents › CartaSmart</b> nella memoria interna del telefono, un file al giorno, ultimi ${AUTO_KEEP} giorni. Le copie restano anche se disinstalli l'app. Per ripristinare tocca <b>Importa</b> e scegli il file da quella cartella.</div>
         <div class="small" style="margin-top:6px">${S.settings.autoErr ? `<span style="color:var(--danger)">Ultimo tentativo non riuscito: ${esc(S.settings.autoErr)}</span>` : S.settings.autoAt ? `Ultima copia: ${fmtDate(ymd(new Date(S.settings.autoAt)))} alle ${new Date(S.settings.autoAt).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}` : 'Nessuna copia ancora'}</div>
+        ${S.settings.autoFile && !S.settings.autoErr ? `<div class="tiny muted" style="margin-top:4px">Percorso: Memoria interna/Documents/${esc(S.settings.autoFile)}</div>` : ''}
+        <div class="tiny muted" id="auto-files" style="margin-top:4px"></div>
         <div class="btn-row"><button class="btn" data-action="auto-now">Salva una copia adesso</button></div>`
         : '<div class="small muted">Disponibile nell\'app installata sul telefono.</div>'}</div>
       <div class="card"><h2>Dati e backup</h2>
@@ -623,6 +631,11 @@
         <div class="btn-row" style="margin-top:18px"><button class="btn danger" data-action="wipe">Cancella tutti i dati</button></div></div>
       <div class="tiny muted" style="text-align:center;margin:10px 0 20px">${APP} ${VERSION}</div>`;
     openSheet(html, { kind: 'settings' }, true);
+    if (NATIVE && Fs?.Filesystem) withTimeout(Fs.Filesystem.readdir({ path: AUTO_DIR, directory: Fs.Directory.Documents }), 8000).then(r => {
+      const el = $('#auto-files'); if (!el) return;
+      const files = (r.files || []).map(f => typeof f === 'string' ? { name: f } : f).filter(f => AUTO_RE.test(f.name)).sort((a, b) => a.name < b.name ? 1 : -1);
+      el.textContent = files.length ? `Copie nella cartella: ${files.length} · la più recente ${files[0].name}${files[0].size ? ` (${Math.round(files[0].size / 1024)} KB)` : ''}` : 'La cartella non contiene ancora copie.';
+    }).catch(e => { const el = $('#auto-files'); if (el) el.textContent = 'Cartella non ancora creata o non leggibile.'; });
   }
   function download(blob, name) {
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;

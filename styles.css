@@ -328,7 +328,7 @@ label.fld > span { display: block; font-size: 13px; color: var(--text-2); margin
   box-shadow: 0 6px 18px rgba(0,0,0,.25); font-size: 14px;
 }
 .toast button { border: 0; background: transparent; color: var(--accent-2); font-weight: 700; padding: 0; }
-@media (prefers-color-scheme: light) { .toast button { color: #7fe0cc; } }
+@media (prefers-color-scheme: light) { .toast button { color: #f3c48a; } }
 
 @media (min-width: 560px) {
   .quick { grid-template-columns: repeat(6, 1fr); }
