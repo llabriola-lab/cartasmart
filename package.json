@@ -1,0 +1,20 @@
+{
+  "name": "cartasmart",
+  "version": "1.0.0",
+  "private": true,
+  "description": "CartaSmart: ordini, clienti, acquisti e magazzino della carta per bar e ristoranti",
+  "scripts": {
+    "build": "node scripts/build-www.mjs",
+    "sync": "npm run build && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.0.0",
+    "@capacitor/app": "^9.0.2",
+    "@capacitor/core": "^9.0.0",
+    "@capacitor/filesystem": "^9.0.0",
+    "@capacitor/share": "^9.0.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.0.0"
+  }
+}

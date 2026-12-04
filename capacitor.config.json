@@ -1,0 +1,16 @@
+{
+  "appId": "it.llabriola.cartasmart",
+  "appName": "CartaSmart",
+  "webDir": "www",
+  "backgroundColor": "#121010",
+  "android": {
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "SystemBars": {
+      "insetsHandling": "native",
+      "initialViewportFitValueHint": "cover",
+      "style": "DEFAULT"
+    }
+  }
+}
