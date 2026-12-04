@@ -25,7 +25,7 @@
     for (const k of ['clients', 'orders', 'purchases', 'stock', 'pricelists']) n[k] = Array.isArray(o[k]) ? o[k].map(x => ({ ...x })) : [];
     n.stockHistory = { ...(o.stockHistory || {}) };
     n.clients.forEach(c => { for (const k of ['name', 'type', 'place', 'address', 'contact', 'phone', 'status', 'notes', 'lamps']) c[k] = c[k] || ''; if (!STATI.includes(c.status)) c.status = 'Possibile'; });
-    n.orders.forEach(x => { x.amount = Number(x.amount) || 0; x.invoiced = !!x.invoiced; x.note = x.note || ''; });
+    n.orders.forEach(x => { x.amount = Number(x.amount) || 0; x.invoiced = !!x.invoiced; x.note = x.note || ''; if (x.invoiced) x.rate = x.rate == null || x.rate === '' ? Number(n.settings.commission) || 0 : Number(x.rate); else delete x.rate; });
     n.purchases.forEach(x => { x.value = Number(x.value) || 0; x.personal = Number(x.personal) || 0; x.sold = x.sold === null || x.sold === undefined || x.sold === '' ? null : Number(x.sold); x.note = x.note || ''; });
     n.stock.forEach(s => { s.qty = Number(s.qty) || 0; s.price = Number(s.price) || 0; });
     n.pricelists.forEach(l => { l.items = Array.isArray(l.items) ? l.items.map(i => ({ ...i })) : []; l.note = l.note || ''; l.kind = l.kind || 'cliente'; });
@@ -71,7 +71,10 @@
   const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
 
   // ---------- calcoli ----------
-  const comm = () => (Number(S.settings.commission) || 0) / 100;
+  const defRate = () => Number(S.settings.commission) || 0;
+  const rateOf = o => o.rate ?? defRate();
+  const commOf = o => o.invoiced ? round2(o.amount * rateOf(o) / 100) : 0;
+  const rateTxt = r => numQ(r) + '%';
   const clientOf = id => S.clients.find(c => c.id === id);
   const clientName = id => clientOf(id)?.name || 'Cliente eliminato';
   const typeIcon = c => TYPE_ICO[norm(c?.type)] || (c ? '🏪' : '•');
@@ -95,14 +98,15 @@
     const lk = linkMonth(ym);
     const buy = sumBy(lk.ps, p => p.value), personal = sumBy(lk.ps, p => p.personal);
     const sold = round2(sumBy(lk.ps, p => soldOf(p, lk)) + sumBy(lk.free, o => o.amount));
-    const commission = round2(inv * comm());
+    const commission = sumBy(os, commOf);
     const gain = round2(sold - buy);
     return { n: os.length, nInv: os.filter(o => o.invoiced).length, cash, inv, commission, buy, personal, cost: round2(buy - personal), sold, gain, total: round2(gain + commission), nBuy: lk.ps.length };
   }
   function clientStats() {
     const y = todayStr().slice(0, 4); const m = new Map();
     for (const o of S.orders) {
-      let s = m.get(o.client); if (!s) m.set(o.client, s = { n: 0, tot: 0, totY: 0, last: '', lastInv: false });
+      let s = m.get(o.client); if (!s) m.set(o.client, s = { n: 0, tot: 0, totY: 0, last: '', lastInv: false, rate: null, rateDate: '' });
+      if (o.invoiced && o.date >= s.rateDate) { s.rate = rateOf(o); s.rateDate = o.date; }
       s.n++; s.tot += o.amount; if (o.date.startsWith(y)) s.totY += o.amount;
       if (o.date >= s.last) { s.last = o.date; s.lastInv = o.invoiced; }
     }
@@ -135,7 +139,7 @@
     const sub = byClient ? [o.invoiced ? 'Con fattura' : 'Senza fattura', o.note].filter(Boolean).join(' · ') : [showDate ? fmtDate(o.date) : '', c?.place, o.note].filter(Boolean).join(' · ');
     return `<li class="item" data-action="o-edit" data-id="${o.id}"><div class="ico" aria-hidden="true">${byClient ? '🧾' : typeIcon(c)}</div>
       <div class="grow"><div class="t">${esc(byClient ? fmtDate(o.date) : clientName(o.client))}${o.invoiced && !byClient ? '<span class="st fat">fattura</span>' : ''}</div><div class="s">${esc(sub || (o.invoiced ? 'Con fattura' : 'Senza fattura'))}</div></div>
-      <div class="a right">${eur(o.amount)}${o.invoiced ? `<span class="sub">provv. ${eur(o.amount * comm())}</span>` : ''}</div></li>`;
+      <div class="a right">${eur(o.amount)}${o.invoiced ? `<span class="sub">provv. ${eur(commOf(o))}${rateOf(o) !== defRate() ? ` (${rateTxt(rateOf(o))})` : ''}</span>` : ''}</div></li>`;
   };
 
   // ---------- HOME ----------
@@ -238,7 +242,7 @@
     html += `<div class="card"><div class="kpis">
       <div class="kpi"><div class="l">Senza fattura</div><div class="v">${eur(st.cash)}</div></div>
       <div class="kpi"><div class="l">Con fattura</div><div class="v">${eur(st.inv)}</div></div>
-      <div class="kpi"><div class="l">Provvigione ${numQ(S.settings.commission)}%</div><div class="v">${eur(st.commission)}</div></div></div>
+      <div class="kpi"><div class="l">Provvigioni</div><div class="v">${eur(st.commission)}</div></div></div>
       <div class="small muted" style="margin-top:8px">${st.n} ordini · totale ${eur(round2(st.cash + st.inv))}</div></div>`;
     html += `<div class="seg"><button class="${UI.oF === 'tutti' ? 'on' : ''}" data-action="o-f" data-v="tutti">Tutti</button><button class="${UI.oF === 'no' ? 'on' : ''}" data-action="o-f" data-v="no">Senza fattura</button><button class="${UI.oF === 'si' ? 'on' : ''}" data-action="o-f" data-v="si">Con fattura</button></div>`;
     if (!list.length) return html + '<div class="card"><div class="empty">Nessun ordine</div></div>';
@@ -253,6 +257,7 @@
     const isNew = !o; const cs = clientStats();
     const d = o ? { ...o } : { id: uid(), date: preset.date || todayStr(), client: preset.client || '', amount: '', invoiced: false, note: '' };
     if (isNew && d.client) d.invoiced = !!cs.get(d.client)?.lastInv;
+    if (d.rate == null) d.rate = (d.client && cs.get(d.client)?.rate) ?? defRate();
     const freq = topClients(10);
     const html = `<div class="sheet-h"><h2>${isNew ? 'Nuovo ordine' : 'Modifica ordine'}</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
       <input class="amount-inp" id="o-amount" inputmode="decimal" autocomplete="off" placeholder="0,00 €" value="${d.amount !== '' ? num2(d.amount) : ''}" aria-label="Totale ordine">
@@ -261,17 +266,26 @@
       ${isNew && !d.client ? `<div class="suggest">${freq.map(c => `<button class="chip" data-action="o-pick" data-id="${c.id}">${typeIcon(c)} ${esc(c.name)}</button>`).join('')}</div>` : ''}
       <div class="sec-t">Fattura</div>
       <div class="seg" id="o-fat"><button class="${d.invoiced ? '' : 'on'}" data-action="o-fat" data-v="0">Senza fattura</button><button class="${d.invoiced ? 'on' : ''}" data-action="o-fat" data-v="1">Con fattura (provvigione)</button></div>
+      <label class="fld" id="o-rate-f" ${d.invoiced ? '' : 'hidden'}><span>Provvigione (%) · <b id="o-comm"></b></span><input class="inp" id="o-rate" inputmode="decimal" value="${numQ(d.rate)}"></label>
       <label class="fld"><span>Data</span><input class="inp" type="date" id="o-date" value="${d.date}"></label>
       <label class="fld"><span>Nota</span><input class="inp" id="o-note" autocomplete="off" placeholder="Facoltativa" value="${esc(d.note)}"></label>
       <div class="sheet-actions">${isNew ? '' : '<button class="btn danger" data-action="o-del">Elimina</button>'}<button class="btn primary" data-action="o-save">Salva</button></div>`;
-    openSheet(html, { kind: 'order', draft: d, isNew, fatTouched: !isNew || !!preset.client });
+    openSheet(html, { kind: 'order', draft: d, isNew, fatTouched: !isNew || !!preset.client, rateTouched: !isNew });
     if (isNew) setTimeout(() => $('#o-amount')?.focus(), 60);
-    $('#o-client').addEventListener('change', ev => {
-      const c = clientByName(ev.target.value); if (!c || sheetCtx.fatTouched) return;
-      setFat(!!clientStats().get(c.id)?.lastInv);
-    });
+    $('#o-client').addEventListener('change', ev => { const c = clientByName(ev.target.value); if (c) clientPicked(c.id); });
+    updComm();
   }
-  function setFat(v) { sheetCtx.draft.invoiced = v; document.querySelectorAll('#o-fat button').forEach(b => b.classList.toggle('on', (b.dataset.v === '1') === v)); }
+  function clientPicked(id) {
+    const s = clientStats().get(id);
+    if (!sheetCtx.fatTouched) setFat(!!s?.lastInv);
+    if (!sheetCtx.rateTouched) { $('#o-rate').value = numQ(s?.rate ?? defRate()); updComm(); }
+  }
+  function updComm() {
+    const el = $('#o-comm'); if (!el) return;
+    const a = parseAmount($('#o-amount').value), r = parseAmount($('#o-rate').value);
+    el.textContent = a > 0 && r >= 0 ? eur(round2(a * r / 100)) : '';
+  }
+  function setFat(v) { sheetCtx.draft.invoiced = v; document.querySelectorAll('#o-fat button').forEach(b => b.classList.toggle('on', (b.dataset.v === '1') === v)); $('#o-rate-f').hidden = !v; }
   function saveOrder() {
     const ctx = sheetCtx, d = ctx.draft;
     const amount = parseAmount($('#o-amount').value);
@@ -283,11 +297,12 @@
     if (!c) { c = { id: 'c-' + uid(), name, type: '', place: '', address: '', contact: '', phone: '', status: 'Cliente', notes: '', lamps: '' }; S.clients.push(c); notes.push('nuovo cliente creato'); }
     else if (c.status !== 'Cliente') { c.status = 'Cliente'; notes.push(`${c.name} ora è cliente`); }
     const vals = { date, client: c.id, amount, invoiced: d.invoiced, note: $('#o-note').value.trim() };
+    if (d.invoiced) { const r = parseAmount($('#o-rate').value); if (!(r >= 0 && r <= 100)) { toast('Percentuale di provvigione non valida'); $('#o-rate').focus(); return; } vals.rate = r; }
     if (ctx.isNew) {
       const o = { id: d.id, ...vals, ts: Date.now() }; S.orders.push(o); save(); closeSheet(); render();
       toast(`Ordine ${c.name} ${eur(amount)}${notes.length ? ' · ' + notes.join(', ') : ''}`, 'Annulla', () => { S.orders = S.orders.filter(x => x.id !== o.id); save(); render(); });
     } else {
-      Object.assign(S.orders.find(x => x.id === d.id) || {}, vals); save(); closeSheet(); render(); toast('Ordine aggiornato');
+      const o = S.orders.find(x => x.id === d.id); if (o) { delete o.rate; Object.assign(o, vals); } save(); closeSheet(); render(); toast('Ordine aggiornato');
     }
   }
   function deleteOrder(id) {
@@ -558,7 +573,8 @@
     const persisted = UI.persisted === true ? 'attiva' : UI.persisted === false ? 'non concessa dal browser' : 'verifica…';
     const html = `<div class="sheet-h"><h2>Impostazioni</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
       <div class="card"><h2>Provvigione</h2>
-        <label class="fld"><span>Sugli ordini con fattura (%)</span><input class="inp" id="set-comm" inputmode="decimal" value="${numQ(S.settings.commission)}"></label>
+        <div class="small muted" style="margin-bottom:8px">Ogni ordine con fattura tiene la sua percentuale, che puoi cambiare quando lo inserisci. Il nuovo ordine propone quella dell'ultimo ordine dello stesso cliente; per i clienti nuovi usa questa.</div>
+        <label class="fld"><span>Percentuale predefinita (%)</span><input class="inp" id="set-comm" inputmode="decimal" value="${numQ(S.settings.commission)}"></label>
         <button class="btn primary" data-action="set-save">Salva</button></div>
       <div class="card"><h2>Dati e backup</h2>
         <div class="small muted">${S.clients.length} clienti · ${S.orders.length} ordini · ${S.purchases.length} fatture d'acquisto · ${S.stock.length} articoli · ${S.pricelists.length} listini · memoria persistente: ${persisted}${S.settings.lastBackup ? ` · ultimo backup ${fmtDate(ymd(new Date(S.settings.lastBackup)))}` : ''}</div>
@@ -604,7 +620,7 @@
     for (let mm = 1; mm <= 12; mm++) { const s = monthStats(ymKey(y, mm)); sum.push([MESI[mm - 1], s.cash, s.inv, s.commission, s.buy, s.personal, s.sold, s.gain, s.total, S.stockHistory[ymKey(y, mm)] ?? '']); }
     add(`Riepilogo ${y}`, sum, [12, 13, 12, 11, 15, 13, 10, 10, 10, 11]);
     const cs = new Map(); for (const o of S.orders) if (o.date.startsWith(P)) { const s = cs.get(o.client) || { n: 0, t: 0, last: '' }; s.n++; s.t += o.amount; if (o.date > s.last) s.last = o.date; cs.set(o.client, s); }
-    add('Ordini', [['Data', 'Cliente', 'Luogo', 'Totale', 'Fattura', 'Provvigione', 'Nota'], ...S.orders.filter(o => o.date.startsWith(P)).sort(byDate).map(o => [fmtDate(o.date), clientName(o.client), clientOf(o.client)?.place || '', o.amount, o.invoiced ? 'Sì' : 'No', o.invoiced ? r2(o.amount * comm()) : '', o.note])], [11, 30, 12, 10, 8, 11, 20]);
+    add('Ordini', [['Data', 'Cliente', 'Luogo', 'Totale', 'Fattura', 'Provv. %', 'Provvigione', 'Nota'], ...S.orders.filter(o => o.date.startsWith(P)).sort(byDate).map(o => [fmtDate(o.date), clientName(o.client), clientOf(o.client)?.place || '', o.amount, o.invoiced ? 'Sì' : 'No', o.invoiced ? rateOf(o) : '', o.invoiced ? commOf(o) : '', o.note])], [11, 30, 12, 10, 8, 9, 11, 20]);
     add('Acquisti', [['Data', 'Valore', 'Spesa-Omaggi', 'Costo merce', 'Vendita', 'Gestione', 'Ricarico %', 'Note'], ...S.purchases.filter(p => p.date.startsWith(P)).sort(byDate).map(p => { const sold = soldOf(p), cost = r2(p.value - p.personal), mk = markup(sold, cost); return [fmtDate(p.date), p.value, p.personal, cost, sold, r2(sold - cost), isFinite(mk) ? Math.round(mk * 1000) / 10 : '', p.note]; })], [11, 10, 13, 12, 10, 10, 10, 20]);
     add('Clienti', [['Cliente', 'Tipologia', 'Luogo', 'Via', 'Responsabile', 'Telefono', 'Risultato', 'Note', 'Lampade', `Ordini ${y}`, `Totale ${y}`, 'Ultimo ordine'], ...S.clients.map(c => { const s = cs.get(c.id); return [c.name, c.type, c.place, c.address, c.contact, c.phone, c.status, c.notes, c.lamps, s?.n || 0, r2(s?.t), s ? fmtDate(s.last) : '']; })], [28, 12, 12, 30, 22, 14, 11, 30, 18, 10, 11, 13]);
     add('Magazzino', [['Prodotto', 'Pezzi', 'Vendita a pezzo', 'Totale'], ...S.stock.map(s => [s.name, s.qty, s.price, r2(s.qty * s.price)]), ['Totale', '', '', stockValue()]], [32, 8, 15, 10]);
@@ -667,7 +683,7 @@
       case 'o-f': UI.oF = el.dataset.v; render(); break;
       case 'o-edit': { const o = S.orders.find(x => x.id === id); if (o) openOrder(o); break; }
       case 'o-new-client': openOrder(null, { client: id }); break;
-      case 'o-pick': { const c = clientOf(id); $('#o-client').value = c.name; if (!sheetCtx.fatTouched) setFat(!!clientStats().get(id)?.lastInv); el.parentElement.querySelectorAll('.chip').forEach(b => b.classList.toggle('on', b === el)); break; }
+      case 'o-pick': { const c = clientOf(id); $('#o-client').value = c.name; clientPicked(id); el.parentElement.querySelectorAll('.chip').forEach(b => b.classList.toggle('on', b === el)); break; }
       case 'o-fat': sheetCtx.fatTouched = true; setFat(el.dataset.v === '1'); break;
       case 'o-save': saveOrder(); break;
       case 'o-del': deleteOrder(sheetCtx.draft.id); break;
@@ -705,6 +721,7 @@
     if (id === 'c-q') { UI.cQ = ev.target.value; renderClientList(); }
     if (id === 's-q') { UI.sQ = ev.target.value; renderStockList(); }
     if (id === 'l-q') { UI.lQ = ev.target.value; renderListItems(); }
+    if (id === 'o-rate' || id === 'o-amount') { if (id === 'o-rate') sheetCtx.rateTouched = true; updComm(); }
   });
   document.addEventListener('change', ev => { if (ev.target.id === 'c-pl') { UI.cPl = ev.target.value; renderClientList(); } });
   document.addEventListener('keydown', ev => {
