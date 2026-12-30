@@ -17,11 +17,12 @@
   const UI = { tab: 'home', y: now.getFullYear(), m: now.getMonth() + 1, hy: now.getFullYear(), oF: 'tutti', cQ: '', cSt: 'Cliente', cPl: '', gView: 'magazzino', sQ: '', lQ: '', persisted: null };
 
   function defaultState() {
-    return { app: 'cartasmart', settings: { commission: 10, lastBackup: null, autoBackup: true, autoAt: null, autoErr: '' }, clients: [], orders: [], purchases: [], stock: [], stockHistory: {}, pricelists: [] };
+    return { app: 'cartasmart', settings: { commission: 10, lastBackup: null, autoBackup: true, autoAt: null, autoErr: '', sort: { stock: 'az', list: 'orig', clients: 'tot', orders: 'date' } }, clients: [], orders: [], purchases: [], stock: [], stockHistory: {}, pricelists: [] };
   }
   function normalize(o) {
     const d = defaultState();
     const n = { ...d, settings: { ...d.settings, ...(o.settings || {}) } };
+    n.settings.sort = { ...d.settings.sort, ...(o.settings?.sort || {}) };
     for (const k of ['clients', 'orders', 'purchases', 'stock', 'pricelists']) n[k] = Array.isArray(o[k]) ? o[k].map(x => ({ ...x })) : [];
     n.stockHistory = { ...(o.stockHistory || {}) };
     n.clients.forEach(c => { for (const k of ['name', 'type', 'place', 'address', 'contact', 'phone', 'status', 'notes', 'lamps']) c[k] = c[k] || ''; if (!STATI.includes(c.status)) c.status = 'Possibile'; });
@@ -105,6 +106,23 @@
   }
   const sumBy = (arr, f) => round2(arr.reduce((a, x) => a + (Number(f(x)) || 0), 0));
   const byDate = (a, b) => a.date < b.date ? -1 : a.date > b.date ? 1 : (a.ts || 0) - (b.ts || 0);
+  const cmpTxt = (a, b) => String(a || '').localeCompare(String(b || ''), 'it', { sensitivity: 'base', numeric: true });
+  const cmpNum = (a, b) => (a ?? Infinity) - (b ?? Infinity);
+  const SORTS = {
+    stock: [['az', 'Nome A→Z'], ['za', 'Nome Z→A'], ['pu', 'Prezzo crescente'], ['pd', 'Prezzo decrescente'], ['vd', 'Valore più alto'], ['qd', 'Più pezzi'], ['qu', 'Meno pezzi'], ['orig', 'Come nell\'Excel']],
+    list: [['orig', 'Come nel listino'], ['az', 'Nome A→Z'], ['za', 'Nome Z→A'], ['pu', 'Prezzo crescente'], ['pd', 'Prezzo decrescente'], ['code', 'Codice articolo']],
+    clients: [['tot', 'Più venduto nell\'anno'], ['az', 'Nome A→Z'], ['za', 'Nome Z→A'], ['last', 'Ultimo ordine'], ['place', 'Zona']],
+    orders: [['date', 'Per giorno'], ['ad', 'Importo più alto'], ['au', 'Importo più basso'], ['az', 'Cliente A→Z']],
+  };
+  const sortSel = k => `<select class="inp sortsel" id="sort-${k}" aria-label="Ordina">${SORTS[k].map(([v, l]) => `<option value="${v}" ${S.settings.sort[k] === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  function sortItems(arr, mode, f) { // f: { name, price, qty, code }
+    const a = arr.slice(); const nm = (x, y) => cmpTxt(f.name(x), f.name(y));
+    const by = { az: nm, za: (x, y) => nm(y, x),
+      pu: (x, y) => cmpNum(f.price(x), f.price(y)) || nm(x, y), pd: (x, y) => cmpNum(f.price(y) ?? -Infinity, f.price(x) ?? -Infinity) || nm(x, y),
+      vd: (x, y) => (f.qty(y) * f.price(y)) - (f.qty(x) * f.price(x)) || nm(x, y), qd: (x, y) => f.qty(y) - f.qty(x) || nm(x, y), qu: (x, y) => f.qty(x) - f.qty(y) || nm(x, y),
+      code: (x, y) => cmpTxt(f.code(x), f.code(y)) || nm(x, y) }[mode];
+    return by ? a.sort(by) : a;
+  }
   const norm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
 
   // ---------- calcoli ----------
@@ -285,6 +303,12 @@
       <div class="small muted" style="margin-top:8px">${st.n} ordini · totale ${eur(round2(st.cash + st.inv))}</div></div>`;
     html += `<div class="seg"><button class="${UI.oF === 'tutti' ? 'on' : ''}" data-action="o-f" data-v="tutti">Tutti</button><button class="${UI.oF === 'no' ? 'on' : ''}" data-action="o-f" data-v="no">Senza fattura</button><button class="${UI.oF === 'si' ? 'on' : ''}" data-action="o-f" data-v="si">Con fattura</button></div>`;
     if (!list.length) return html + '<div class="card"><div class="empty">Nessun ordine</div></div>';
+    html += `<div class="tools tools-end"><span class="small muted">Ordina</span>${sortSel('orders')}</div>`;
+    const om = S.settings.sort.orders;
+    if (om !== 'date') {
+      const sorted = list.slice().sort(om === 'ad' ? (a, b) => b.amount - a.amount : om === 'au' ? (a, b) => a.amount - b.amount : (a, b) => cmpTxt(clientName(a.client), clientName(b.client)) || cmpTxt(b.date, a.date));
+      return html + `<div class="card" style="padding:4px 12px 8px"><ul class="list">${sorted.map(o => orderItem(o, true)).join('')}</ul></div>`;
+    }
     html += '<div class="card" style="padding:4px 12px 8px">';
     let day = null, buf = [];
     const flush = () => { if (!buf.length) return; html += `<div class="group-h"><span>${fmtDay(day)}</span><span class="num">${eur(sumBy(buf, o => o.amount))}</span></div><ul class="list">${buf.map(o => orderItem(o)).join('')}</ul>`; buf = []; };
@@ -356,7 +380,7 @@
     const places = [...new Set(S.clients.map(c => c.place).filter(Boolean))].sort();
     return `<div class="filters">
         <input class="inp full" type="search" id="c-q" placeholder="Cerca nome, via, referente, note" value="${esc(UI.cQ)}">
-        <select class="inp full" id="c-pl"><option value="">Tutte le zone</option>${places.map(p => `<option ${UI.cPl === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select></div>
+        <select class="inp" id="c-pl"><option value="">Tutte le zone</option>${places.map(p => `<option ${UI.cPl === p ? 'selected' : ''}>${esc(p)}</option>`).join('')}</select>${sortSel('clients')}</div>
       <div class="chips" style="margin-bottom:10px">${['', ...STATI].map(s => `<button class="chip ${UI.cSt === s ? 'on' : ''}" data-action="c-st" data-v="${s}">${s || 'Tutti'} ${cnt(s)}</button>`).join('')}</div>
       <div class="card" style="padding:4px 12px 8px"><ul class="list" id="cli-list"></ul></div>`;
   }
@@ -364,12 +388,15 @@
     const el = $('#cli-list'); if (!el) return;
     const cs = clientStats(); const q = norm(UI.cQ);
     let list = S.clients.filter(c => (!UI.cSt || c.status === UI.cSt) && (!UI.cPl || c.place === UI.cPl) && (!q || norm([c.name, c.address, c.contact, c.notes, c.type].join(' ')).includes(q)));
-    list.sort((a, b) => ((cs.get(b.id)?.totY || 0) - (cs.get(a.id)?.totY || 0)) || a.name.localeCompare(b.name, 'it'));
+    const st = c => cs.get(c.id) || {};
+    const cmp = { az: (a, b) => cmpTxt(a.name, b.name), za: (a, b) => cmpTxt(b.name, a.name), last: (a, b) => cmpTxt(st(b).last, st(a).last) || cmpTxt(a.name, b.name),
+      place: (a, b) => cmpTxt(a.place || '~', b.place || '~') || cmpTxt(a.name, b.name) }[S.settings.sort.clients] || ((a, b) => ((st(b).totY || 0) - (st(a).totY || 0)) || cmpTxt(a.name, b.name));
+    list.sort(cmp);
     el.innerHTML = list.map(c => {
       const s = cs.get(c.id);
       return `<li class="item" data-action="c-open" data-id="${c.id}"><div class="ico">${typeIcon(c)}</div>
         <div class="grow"><div class="t">${esc(c.name)}${!UI.cSt ? `<span class="st st-${c.status}">${c.status}</span>` : ''}</div><div class="s">${esc([c.place, c.address, c.contact].filter(Boolean).join(' · ') || c.notes)}</div></div>
-        ${s?.totY ? `<div class="a right">${eur(s.totY)}<span class="sub">ult. ${fmtDM(s.last)}</span></div>` : ''}</li>`;
+        ${s?.totY ? `<div class="a right">${eur(s.totY)}<span class="sub">ult. ${fmtDM(s.last)}</span></div>` : s?.last ? `<div class="a right"><span class="sub">ult. ${fmtDate(s.last)}</span></div>` : ''}</li>`;
     }).join('') || '<div class="empty">Nessun cliente</div>';
   }
   function openClient(id) {
@@ -501,13 +528,13 @@
       <div class="small muted" style="margin-top:4px">${S.stock.length} articoli · ${numQ(pieces)} pezzi</div>
       <div class="chart-box" id="bars-box" style="margin-top:8px">${barsSvg(UI.stockRows.map(v => [v || 0]), ['var(--s3)'], `Valore magazzino ${y}`)}</div>
       <div class="tiny muted">Valore a fine mese nel ${y}: si aggiorna da solo quando cambi le quantità.</div></div>
-      <input class="inp" type="search" id="s-q" placeholder="Cerca articolo" value="${esc(UI.sQ)}" style="margin-bottom:10px">
+      <div class="tools"><input class="inp" type="search" id="s-q" placeholder="Cerca articolo" value="${esc(UI.sQ)}">${sortSel('stock')}</div>
       <div class="card" style="padding:4px 12px 8px"><ul class="list" id="stock-list"></ul></div>`;
     return html;
   }
   function renderStockList() {
     const el = $('#stock-list'); if (!el) return; const q = norm(UI.sQ);
-    el.innerHTML = S.stock.filter(s => !q || norm(s.name).includes(q)).map(s => `<li class="item${s.qty ? '' : ' dim'}" data-action="s-edit" data-id="${s.id}">
+    el.innerHTML = sortItems(S.stock.filter(s => !q || norm(s.name).includes(q)), S.settings.sort.stock, { name: s => s.name, price: s => s.price, qty: s => s.qty }).map(s => `<li class="item${s.qty ? '' : ' dim'}" data-action="s-edit" data-id="${s.id}">
       <div class="grow"><div class="t">${esc(s.name)}</div><div class="s">${num2(s.price)} € al pezzo · ${eur(s.qty * s.price)}</div></div>
       <div class="stepper"><button data-action="s-dec" data-id="${s.id}" aria-label="Togli un pezzo">−</button><span class="q">${numQ(s.qty)}</span><button data-action="s-inc" data-id="${s.id}" aria-label="Aggiungi un pezzo">+</button></div></li>`).join('') || '<div class="empty">Nessun articolo</div>';
   }
@@ -536,14 +563,14 @@
     const html = `<div class="sheet-h"><h2>${esc(l.name)}</h2><button class="icon-btn" data-action="close" aria-label="Chiudi">✕</button></div>
       ${l.note ? `<div class="small muted" style="margin-bottom:8px">${esc(l.note)}</div>` : ''}
       <div class="btn-row" style="margin:0 0 10px"><button class="btn primary" data-action="l-share" data-id="${l.id}">Condividi</button><button class="btn" data-action="li-edit" data-id="">+ Voce</button><button class="btn" data-action="l-edit" data-id="${l.id}">Modifica</button></div>
-      <input class="inp" type="search" id="l-q" placeholder="Cerca nel listino" value="${esc(UI.lQ)}" style="margin-bottom:8px">
+      <div class="tools"><input class="inp" type="search" id="l-q" placeholder="Cerca nel listino" value="${esc(UI.lQ)}">${sortSel('list')}</div>
       <ul class="list" id="pl-items"></ul>`;
     openSheet(html, { kind: 'list', id }, true); renderListItems();
   }
   function renderListItems() {
     const el = $('#pl-items'); const l = S.pricelists.find(x => x.id === sheetCtx?.id); if (!el || !l) return;
     const q = norm(UI.lQ);
-    el.innerHTML = l.items.filter(i => !q || norm(i.name + ' ' + i.code).includes(q)).map(i => `<li class="item" data-action="li-edit" data-id="${i.id}">
+    el.innerHTML = sortItems(l.items.filter(i => !q || norm(i.name + ' ' + i.code).includes(q)), S.settings.sort.list, { name: i => i.name, price: i => i.price, code: i => i.code }).map(i => `<li class="item" data-action="li-edit" data-id="${i.id}">
       <div class="grow"><div class="t" style="white-space:normal">${esc(i.name)}</div><div class="s">${[i.code ? 'art. ' + i.code : '', i.unit, i.cost != null ? `costo ${num2(i.cost)} · ricarico ${pct(markup(i.price, i.cost))}` : ''].filter(Boolean).map(esc).join(' · ')}</div></div>
       <div class="a">${i.price != null ? eur(i.price) : '–'}</div></li>`).join('') || '<div class="empty">Nessuna voce</div>';
   }
@@ -578,7 +605,7 @@
     }, itemId ? () => { l.items = l.items.filter(x => x.id !== itemId); return true; } : null, () => openList(listId));
   }
   function listText(l) {
-    const lines = l.items.filter(i => i.price != null).map(i => `• ${i.name} — ${num2(i.price)} €`);
+    const lines = sortItems(l.items.filter(i => i.price != null), S.settings.sort.list, { name: i => i.name, price: i => i.price, code: i => i.code }).map(i => `• ${i.name} — ${num2(i.price)} €`);
     return [`*Listino prezzi${l.kind === 'cliente' ? ' per ' + l.name : ''}*`, '', ...lines, ...(l.note ? ['', l.note] : [])].join('\n');
   }
   async function shareText(text, title) {
@@ -779,6 +806,11 @@
   });
   document.addEventListener('change', ev => {
     if (ev.target.id === 'c-pl') { UI.cPl = ev.target.value; renderClientList(); }
+    const sk = ev.target.id?.startsWith('sort-') && ev.target.id.slice(5);
+    if (sk && SORTS[sk]) {
+      S.settings.sort[sk] = ev.target.value; persist();
+      if (sk === 'stock') renderStockList(); else if (sk === 'list') renderListItems(); else if (sk === 'clients') renderClientList(); else render();
+    }
     if (ev.target.id === 'set-auto') { S.settings.autoBackup = ev.target.checked; persist(); if (ev.target.checked) autoBackup(true).then(() => sheetCtx?.kind === 'settings' && openSettings()); else toast('Salvataggio automatico disattivato'); }
   });
   document.addEventListener('keydown', ev => {
